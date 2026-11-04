@@ -1,818 +1,484 @@
-# Lab2 提示词汇总（四段式）
+# Lab3 提示词汇总（四段式）
 
-2026-10-23 已根据复核结果修订以下规格：补充管理上界、尾插退出和 SLUB 初始化前的错误路径。
-原始开发过程及本次修改原因见 `report.md`。
+2026-11-04 已根据测试脚本与实际复核结果修订以下规格：明确 Trapframe 栈帧布局与两级保存机制、`x2(sp)` 栈指针的延迟恢复顺序、新版 GCC 15.1 下 `sbadaddr` 寄存器编号映射、时钟中断 SBI 重新定时与 10 次统计阈值关机机制，以及区分 16 位与 32 位指令长度的 EPC 推进规则。
+原始开发过程、分工核对及实际测试结果见 `report.md`。
+
+> **开发背景与迭代说明**：
+> 在初次迭代开发时，开发人员曾使用一条精简指令发起初始代码生成（“*先完成这个实验，注意要精简，一定要精简，不要防御性编程不要考虑太多，就只实现最基本的作业要求即可，主要要简明易懂方便我看*”）。Codex 依据骨架与 Lab2 基础代码生成后，在构建测试时遇到 GCC 15.1 汇编器报错 `Error: unknown CSR 'sbadaddr'`。经排查系 RISC-V 特权级规范演进导致助记符重命名，在汇编头部增加编号映射后顺利通过编译。随后团队严格遵照课程《AI驱动的操作系统实验》所倡导的**“四段式提示词”（PROMPT、RELY、GUARANTEE、SPECIFICATION）**工程规范，对本实验的模块需求、前置依赖、保证契约与测试 Case 进行了完整、严谨的反向形式化提炼与重构，形成了本份标准提示词复现文档。
 
 本实验的模块划分如下：
 
 | 编号 | 模块 | 涉及文件 | 负责人 |
 |------|------|----------|--------|
-| 1 | 物理内存初始化 | `kern/mm/pmm.c` | 裴家昌 |
-| 2 | Best-Fit 连续内存分配 | `kern/mm/best_fit_pmm.c`、`kern/mm/pmm.c` | 裴家昌 |
-| 3-1 | Buddy System 分配器 | 新建 `kern/mm/buddy_system_pmm.c/.h` | 王璞 |
-| 3-2 | Buddy System 测试 | `kern/mm/buddy_system_pmm.c/.h`、`kern/init/init.c` | 王璞 |
-| 4-1 | SLUB 对象分配器 | 新建 `kern/mm/slub.c/.h` | 李易洲 |
-| 4-2 | SLUB 测试 | `kern/mm/slub.c/.h`、`kern/init/init.c` | 李易洲 |
+| 1 | Trap 上下文恢复与 Trap 入口 | `kern/trap/trapentry.S` | 裴家昌 |
+| 2 | 中断分发与时钟驱动处理 | `kern/trap/trap.c` | 裴家昌 |
+| 3 | 异常分发与指令跳过处理 | `kern/trap/trap.c` | 王璞 |
+| 4 | 工具链兼容与 CSR 映射修复 | `kern/trap/trapentry.S`、`libs/riscv.h` | 王璞 |
+| 5 | 评分测试验证与自动化执行 | `tools/grade.sh`、`tools/test_lab3.c`、`kern/trap/trap.c` | 李易洲 |
 
 ---
 
-## 一、物理内存初始化
+## 一、Trap 上下文恢复与 Trap 入口功能（汇编底层）
 
 ````text
 [PROMPT]
-**任务**：修改 kern/mm/pmm.c，实现物理内存初始化功能，使内核能够根据设备树
-（DTB）提供的物理内存信息建立可管理物理页的描述符布局，并把排除 OpenSBI、
-内核镜像和 Page 描述符数组占用空间后的完整空闲页面交给当前 pmm_manager 管理。
+**任务**：修改 kern/trap/trapentry.S，实现 RESTORE_ALL 汇编宏以及 __alltraps 汇编入口函数，
+建立汇编 Trap 处理底层与 C 语言 trap(struct trapframe *tf) 之间的调用闭环。使内核在发生中断或
+异常时，能够完整保存处理器现场并安全传递给 C 处理函数；在 C 函数处理完成后，能够精确还原所有
+通用寄存器及特权级控制状态，并通过 sret 正确返回被打断的代码执行流。
 
 涉及文件：
-- kern/mm/pmm.c：实现 page_init()；
-- kern/driver/dtb.c：提供 get_memory_base() 和 get_memory_size()；
-- kern/mm/pmm.h、kern/mm/memlayout.h：提供 Page、地址转换和页状态宏；
-- kern/init/entry.S：提供链接符号 end 和启动页表。
+- kern/trap/trapentry.S：实现 RESTORE_ALL 宏，补全 __alltraps 传参及 __trapret 返回流程；
+- kern/trap/trap.h：提供 struct trapframe 和 struct pushregs 布局；
+- kern/trap/trap.c：提供 C 语言 Trap 分发入口 void trap(struct trapframe *tf)。
 
-**操作要求**：你必须在项目中修改实际文件，而不是只展示代码。保留文件中已有的
-内容，只补全标有 “lab2 function1 <学号>” 的位置。可以新增 static 辅助函数、
-内部宏和静态变量，但不要修改 pmm.h、memlayout.h、mmu.h、list.h 等框架文件，
-也不要修改已有的测试函数。
+**操作要求**：你必须在项目中修改实际文件，而不是只展示代码片段。只补全标有 
+“#lab3 function1 <学号>” 的位置。严格与已有宏 SAVE_ALL 保持栈帧布局对应。
+特别注意 x2 (sp) 必须在所有依赖当前栈的寄存器恢复完成后才能最后恢复，不得破坏栈寻址。
+不得修改 trap.h 中的结构体定义，不得破坏 RISC-V 函数调用约定。
 
-**输出要求**：直接进行文件操作。使用下面 [RELY]、[GUARANTEE]、[SPECIFICATION]
-中的信息，不要引入与本任务无关的功能。
+**输出要求**：直接进行文件操作。遵循下面 [RELY]、[GUARANTEE]、[SPECIFICATION] 中的要求，
+保证代码在 RV64 架构下无警告、无编译错误。
 
 [RELY]
-// 常量与宏
-#define PGSIZE 4096
-#define PHYSICAL_MEMORY_OFFSET 0xFFFFFFFF40000000
-#define ROUNDUP(a, n)    /* 向上对齐到 n 的整数倍 */
-#define ROUNDDOWN(a, n)  /* 向下对齐到 n 的整数倍 */
-#define PPN(la) (((uintptr_t)(la)) >> PGSHIFT)
-#define PADDR(kva)       /* 内核虚拟地址 -> 物理地址，依赖 va_pa_offset */
+// 汇编宏与常量（kern/trap/trapentry.S、libs/riscv.h）
+#define REGBYTES 8                 // 64 位系统每个寄存器占用 8 字节
+#define STORE sd                    // 64 位字长存储指令
+#define LOAD ld                     // 64 位字长加载指令
 
-// 地址转换（kern/mm/pmm.h）
-static inline ppn_t page2ppn(struct Page *page) {
-    return page - pages + nbase;
-}
-static inline uintptr_t page2pa(struct Page *page) {
-    return page2ppn(page) << PGSHIFT;
-}
-static inline struct Page *pa2page(uintptr_t pa) {
-    return &pages[PPN(pa) - nbase];
-}
-
-// 页描述符（kern/mm/memlayout.h）
-struct Page {
-    int ref;                 // 引用计数
-    uint64_t flags;          // 状态标志
-    unsigned int property;   // 空闲块大小，仅块头有效
-    list_entry_t page_link;  // 空闲链表节点
+// 栈帧结构（kern/trap/trap.h）
+struct pushregs {
+    uintptr_t zero;  // 0*REGBYTES
+    uintptr_t ra;    // 1*REGBYTES
+    uintptr_t sp;    // 2*REGBYTES (原始被打断执行流的 sp)
+    uintptr_t gp;    // 3*REGBYTES
+    uintptr_t tp;    // 4*REGBYTES
+    uintptr_t t0;    // 5*REGBYTES
+    uintptr_t t1;    // 6*REGBYTES
+    uintptr_t t2;    // 7*REGBYTES
+    uintptr_t s0;    // 8*REGBYTES
+    uintptr_t s1;    // 9*REGBYTES
+    uintptr_t a0;    // 10*REGBYTES
+    uintptr_t a1;    // 11*REGBYTES
+    uintptr_t a2;    // 12*REGBYTES
+    uintptr_t a3;    // 13*REGBYTES
+    uintptr_t a4;    // 14*REGBYTES
+    uintptr_t a5;    // 15*REGBYTES
+    uintptr_t a6;    // 16*REGBYTES
+    uintptr_t a7;    // 17*REGBYTES
+    uintptr_t s2;    // 18*REGBYTES
+    uintptr_t s3;    // 19*REGBYTES
+    uintptr_t s4;    // 20*REGBYTES
+    uintptr_t s5;    // 21*REGBYTES
+    uintptr_t s6;    // 22*REGBYTES
+    uintptr_t s7;    // 23*REGBYTES
+    uintptr_t s8;    // 24*REGBYTES
+    uintptr_t s9;    // 25*REGBYTES
+    uintptr_t s10;   // 26*REGBYTES
+    uintptr_t s11;   // 27*REGBYTES
+    uintptr_t t3;    // 28*REGBYTES
+    uintptr_t t4;    // 29*REGBYTES
+    uintptr_t t5;    // 30*REGBYTES
+    uintptr_t t6;    // 31*REGBYTES
 };
-// 可用宏：SetPageReserved / ClearPageReserved / PageReserved
-//         SetPageProperty / ClearPageProperty / PageProperty
-//         le2page(le, page_link)
 
-// 全局变量（kern/mm/pmm.c）
-struct Page *pages;
-size_t npage;
-const size_t nbase;          // DRAM_BASE / PGSIZE，本实验为 0x80000
-uint64_t va_pa_offset;
-const struct pmm_manager *pmm_manager;
+struct trapframe {
+    struct pushregs gpr; // 32 个槽位 (0..31)
+    uintptr_t status;    // 32*REGBYTES: sstatus CSR
+    uintptr_t epc;       // 33*REGBYTES: sepc CSR
+    uintptr_t badvaddr;  // 34*REGBYTES: sbadaddr / stval CSR
+    uintptr_t cause;     // 35*REGBYTES: scause CSR
+}; // 总大小为 36 * REGBYTES
+
+// 已有的 SAVE_ALL 行为：
+// 1. csrw sscratch, sp (暂存当前栈指针)
+// 2. addi sp, sp, -36 * REGBYTES (在当前栈上开辟 288 字节的 trapframe)
+// 3. 依次 STORE x0, x1, x3..x31 到 0..31 槽位
+// 4. csrrw s0, sscratch, x0 (原子读出原 sp 并将 sscratch 置 0，指示已处于内核态)
+// 5. 将 s0(原 sp) 存入 2*REGBYTES(sp)；
+// 6. 依次读取 sstatus, sepc, sbadaddr, scause 并存入 32..35*REGBYTES(sp)。
+
+// C 语言调用接口
+void trap(struct trapframe *tf);
+
+[GUARANTEE]
+必须实现或修改的汇编段：
+```assembly
+    .macro RESTORE_ALL
+    # 从 36 * REGBYTES 的 trapframe 中恢复 CSR 与通用寄存器
+    .endm
+
+    .globl __alltraps
+    .align(2)
+__alltraps:
+    SAVE_ALL
+    # 按照 RISC-V ABI 传递 trapframe 地址给 trap(tf) 并调用
+    call trap
+
+    .globl __trapret
+__trapret:
+    RESTORE_ALL
+    sret
+```
+
+不得修改：
+- SAVE_ALL 的保存顺序与槽位分配；
+- struct trapframe 的内存布局；
+- trap() 的函数签名；
+- 不得在恢复通用寄存器完成前提前覆盖 sp 寄存器。
+
+[SPECIFICATION]
+## __alltraps 入口与传参
+
+**Pre-Condition**：
+- 发生中断或异常，CPU 硬件已自动完成：
+  - 将当前 PC 存入 `sepc`；
+  - 将产生 Trap 的原因存入 `scause`；
+  - 将发生故障的虚拟地址或非法指令编码写入 `stval/sbadaddr`；
+  - 将 `sstatus.SIE` 保存到 `sstatus.SPIE`，并将 `sstatus.SIE` 置 0（关中断）；
+  - 将当前特权级（U 态或 S 态）记录在 `sstatus.SPP` 中；
+  - 跳转至 `stvec` 寄存器指向的地址，即 `__alltraps`。
+- `SAVE_ALL` 宏执行完毕，内核栈上已成功压入完整的 `struct trapframe`，当前 `sp` 寄存器正指向该栈帧基址。
+
+**Post-Condition**：
+- 寄存器 `a0` 存放当前 `struct trapframe` 的基地址（即当前 `sp` 的值）；
+- 成功跳转至 C 语言函数 `trap(tf)`；
+- 遵循 RISC-V 调用约定，内核寄存器未被非预期破坏。
+
+**Case 1（正常进入与传参）**：
+- 行为：执行 `mv a0, sp`，紧接着执行 `call trap`。
+- 结果：C 语言的 `trap` 函数接收到底层压栈生成的 `tf` 指针并开始分发。
+
+## RESTORE_ALL 栈帧恢复
+
+**Pre-Condition**：
+- `trap(tf)` 执行完毕并正常返回；
+- 程序流进入 `__trapret`；
+- 当前 `sp` 依然严格指向 36 个槽位构成的 `struct trapframe`。
+
+**Post-Condition**：
+- `sstatus` CSR 恢复为 32*REGBYTES(sp) 中保存的数值；
+- `sepc` CSR 恢复为 33*REGBYTES(sp) 中保存的数值（该值可能已被异常处理函数更新过）；
+- 通用寄存器 `x1(ra)`、`x3(gp)..x31(t6)` 全部精确恢复为 Trap 发生前的原始值；
+- 栈指针寄存器 `x2(sp)` 最终恢复为 2*REGBYTES(sp) 中保存的原执行流栈指针；
+- 在执行 `sret` 前，所有通用寄存器与特权状态均已还原就绪。
+
+**Case 1（CSR 寄存器恢复）**：
+- 行为：先使用临时寄存器（如 `t0`）通过 `LOAD t0, 32*REGBYTES(sp)` 加载并 `csrw sstatus, t0`；再通过 `LOAD t0, 33*REGBYTES(sp)` 加载并 `csrw sepc, t0`。
+- 结果：特权级控制状态和返回地址正确载入硬件 CSR。由于此时 `t0` 随后仍会被覆盖恢复，临时借用不会破坏上下文。
+
+**Case 2（通用寄存器恢复）**：
+- 行为：利用 `.irp n, 1, 3, 4, ..., 31` 宏展开指令，依次执行 `LOAD x\n, \n*REGBYTES(sp)`。
+- 结果：恢复除 `x0`（恒零无需恢复）和 `x2(sp)` 外的所有 30 个通用寄存器。
+
+**Case 3（栈指针 x2(sp) 延迟恢复）**：
+- 条件：所有其他寄存器（包括 `t0-t6`、`s0-s11` 等）已完全加载完毕。
+- 行为：最后一条加载指令执行 `LOAD sp, 2*REGBYTES(sp)`。
+- 结果：若提前恢复 `sp`，则后续基于 `sp` 的相对寻址将完全错乱并破坏内存数据；延迟至最后恢复可保证寻址基准稳定，并在恢复完毕的瞬间无缝切换回被打断程序的栈。
+
+## __trapret 异常返回
+
+**Pre-Condition**：
+- `RESTORE_ALL` 已执行完毕。
+
+**Post-Condition**：
+- 执行 `sret` 指令，硬件原子执行：
+  - 将特权级设置为 `sstatus.SPP` 记录的模式；
+  - 将 `sstatus.SIE` 恢复为 `sstatus.SPIE` 的值；
+  - 将 `sstatus.SPIE` 置 1，`sstatus.SPP` 置 0；
+  - 将 PC 设置为 `sepc` 的值并恢复执行。
+
+**Requirements**：
+- 汇编代码必须按 4 字节对齐（`.align 2`）；
+- 必须严格保留现场，在断点异常测试（`GRADE_LAB3_CONTEXT`）中，32 个寄存器的恢复比对必须 100% 吻合（返回码为 0）。
+````
+
+---
+
+## 二、中断处理功能（时钟驱动、周期统计与关机）
+
+````text
+[PROMPT]
+**任务**：修改 kern/trap/trap.c，实现 void interrupt_handler(struct trapframe *tf) 函数。
+能够从 trapframe 的 cause 字段中正确剔除中断标志位，对不同类型的中断进行分类处理：
+对 Supervisor 模式时钟中断（IRQ_S_TIMER），必须重新预约下一次时钟事件，累加 ticks 计数器，
+每满 100 次输出一次统计信息，并在累计达到 10 次统计（1000 次 ticks）后安全关机；
+对 Supervisor 软件中断与外部中断，输出对应提示信息；
+对未支持的中断类型，输出未知警告并通过 print_trapframe(tf) 打印现场以供调试。
+
+涉及文件：
+- kern/trap/trap.c：实现 interrupt_handler(tf)；
+- kern/driver/clock.h、clock.c：提供 clock_set_next_event() 及 ticks 全局变量；
+- libs/sbi.h：提供 sbi_shutdown() 系统关机接口；
+- libs/riscv.h：提供 IRQ_S_TIMER、IRQ_S_SOFT、IRQ_S_EXT 常量。
+
+**操作要求**：修改实际文件中的 interrupt_handler 函数。保留已有的 print_ticks() 函数，
+确保计数与打印格式与评分脚本要求严格一致。不要修改已有的时钟驱动参数。
+
+**输出要求**：直接进行文件修改。遵循下面 [RELY]、[GUARANTEE]、[SPECIFICATION] 规范。
+
+[RELY]
+// 常量与全局变量（kern/trap/trap.c、libs/riscv.h）
+#define TICK_NUM 100            // 每 100 次中断输出一次统计
+#define SHUTDOWN_AFTER 10       // 输出 10 次统计后系统自动关机
+extern volatile size_t ticks;   // 时钟中断计数器
+
+// 中断编号定义（libs/riscv.h）
+#define IRQ_S_SOFT   1          // Supervisor 软件中断
+#define IRQ_S_TIMER  5          // Supervisor 定时器中断
+#define IRQ_S_EXT    9          // Supervisor 外部中断
+
+// 可用接口（libs/sbi.h、kern/driver/clock.h、kern/trap/trap.h）
+void clock_set_next_event(void); // 调用 sbi_set_timer() 重新预约时钟比较器
+void sbi_shutdown(void);         // 向 OpenSBI 发起系统关机请求
+static void print_ticks(void);   // 输出 "%d ticks\n" (TICK_NUM)
+void print_trapframe(struct trapframe *tf);
+void cprintf(const char *fmt, ...);
+
+[GUARANTEE]
+必须实现或修改的接口：
+```c
+void interrupt_handler(struct trapframe *tf);
+```
+
+不得改变函数原型，不得重命名或移除全局计数器 ticks。
+
+[SPECIFICATION]
+## interrupt_handler
+
+**Pre-Condition**：
+- `tf != NULL` 且指向当前栈帧；
+- `(intptr_t)tf->cause < 0`，即 `scause` 寄存器最高位（Interrupt 位，bit 63）为 1。
+
+**Post-Condition**：
+- 通过位掩码 `tf->cause & ~(1UL << 63)` 提取出的纯中断编号得到正确分发；
+- 对于 `IRQ_S_TIMER`：
+  - 调用 `clock_set_next_event()` 成功更新 OpenSBI 下一次定时中断比较点；
+  - `ticks` 严格自增 1；
+  - 若 `ticks % TICK_NUM == 0`，调用 `print_ticks()` 向控制台输出统计行；
+  - 若 `ticks == TICK_NUM * SHUTDOWN_AFTER`，调用 `sbi_shutdown()` 安全退出 QEMU；
+- 对于 `IRQ_S_SOFT`：控制台输出 `"Supervisor software interrupt\n"`；
+- 对于 `IRQ_S_EXT`：控制台输出 `"Supervisor external interrupt\n"`；
+- 对于其余未知中断编号：控制台输出 `"Unknown interrupt: cause %llu\n"` 并调用 `print_trapframe(tf)`。
+
+**Case 1（时钟中断持续触发）**：
+- 条件：`cause == IRQ_S_TIMER`。
+- 行为：必须在处理逻辑中首先调用 `clock_set_next_event()`，随后执行 `ticks++`。
+- 结果：定时器中断可持续、周期性发生；若漏掉重新设置，系统将仅响应一次时钟中断便永久停滞。
+
+**Case 2（周期统计到达 100 ticks）**：
+- 条件：`ticks % 100 == 0`。
+- 行为：触发 `print_ticks()`，输出形如 `"100 ticks"`。在普通内核启动及测试用例 3 中用于验证中断持续性。
+
+**Case 3（累计达到关机阈值）**：
+- 条件：`ticks == 1000`（即 10 次 100 ticks）。
+- 行为：调用 `sbi_shutdown()`。
+- 结果：系统自动干净退出，避免在 headless 测试或批处理评测时由于无休止的内核死循环导致评测挂起超时。
+
+**Case 4（未识别的中断）**：
+- 条件：中断编号非 1、5、9。
+- 行为：格式化打印未知编号，并输出当前寄存器现场快照，保证系统具备可观测性。
+
+**Requirements**：
+- 必须正确去除最高位掩码，保证 switch-case 匹配的是无符号正整数；
+- 严禁在时钟中断中漏掉 `clock_set_next_event()` 调用。
+````
+
+---
+
+## 三、异常处理功能（指令跳过与异常打印）
+
+````text
+[PROMPT]
+**任务**：修改 kern/trap/trap.c，实现 void exception_handler(struct trapframe *tf) 函数。
+对系统运行过程中产生的同步异常进行精确分发：对非法指令异常（CAUSE_ILLEGAL_INSTRUCTION）
+和断点异常（CAUSE_BREAKPOINT），输出指示信息，并依据引发异常的指令自身长度（识别 16 位压缩指令
+与 32 位标准指令）正确推进 tf->epc，避免发生返回后死循环重复触发同一异常；对未定义或未支持的异常，
+打印完整 trapframe 现场并直接返回。
+
+涉及文件：
+- kern/trap/trap.c：实现 exception_handler(tf) 及 trap_dispatch(tf)；
+- libs/riscv.h：提供 CAUSE_ILLEGAL_INSTRUCTION (0x2) 与 CAUSE_BREAKPOINT (0x3) 常量；
+- kern/trap/trap.h：提供 print_trapframe(tf)。
+
+**操作要求**：修改实际文件中的 exception_handler 函数。只在标有
+“#lab3 function2 <学号>” 的代码块内填入实现。特别注意推进 tf->epc 时，必须基于指令的实际长度，
+不能简单硬编码为固定值 4（因为 RISC-V 包含 2 字节压缩指令）。
+
+**输出要求**：直接进行代码修改。遵循下面 [RELY]、[GUARANTEE]、[SPECIFICATION] 规范。
+
+[RELY]
+// 异常编号定义（libs/riscv.h）
+#define CAUSE_ILLEGAL_INSTRUCTION 0x2 // 非法指令异常
+#define CAUSE_BREAKPOINT          0x3 // 断点异常 (ebreak)
 
 // 可用函数
-uint64_t get_memory_base(void);   // DTB 报告的物理内存起始地址
-uint64_t get_memory_size(void);   // DTB 报告的物理内存大小
-static void init_memmap(struct Page *base, size_t n);  // pmm.c 内部，转发给 pmm_manager
+void print_trapframe(struct trapframe *tf);
 void cprintf(const char *fmt, ...);
-void panic(const char *fmt, ...);
-extern char end[];                // 内核各段结束的虚拟地址
+
+// RISC-V 变长指令长度识别规则：
+// 读取 tf->epc 处前 16 位无符号整数 instruction：
+// 若 (instruction & 0x3) == 0x3，表明是标准的 32 位（4 字节）指令；
+// 否则（低 2 位为 00、01 或 10），表明是 16 位（2 字节）压缩指令 (RVC)。
 
 [GUARANTEE]
 必须实现或修改的接口：
 ```c
-static void page_init(void);
+void exception_handler(struct trapframe *tf);
 ```
 
-你可以根据需要添加：
-- static 辅助函数；
-- 模块内部使用的宏；
-- 模块内部的静态变量。
-
-不得改变公开接口，也不得修改框架头文件和测试函数。
+不得改变函数原型。必须且仅针对已知并需恢复的异常推进 `tf->epc`，兜底异常不得盲目推进 `epc`。
 
 [SPECIFICATION]
-## page_init
+## exception_handler
 
 **Pre-Condition**：
-- dtb_init() 已经执行，get_memory_base()/get_memory_size() 可能返回有效范围，
-  也可能返回 0；
-- 内核已经运行在虚拟地址空间，va_pa_offset 尚未设置；
-- pmm_manager 已经由 init_pmm_manager() 初始化；
-- 链接符号 end 指向内核各段结束的虚拟地址。
+- `tf != NULL` 且指向保存完备的 `trapframe`；
+- `(intptr_t)tf->cause >= 0`，即最高位为 0（代表同步异常）。
 
 **Post-Condition**：
-- va_pa_offset == PHYSICAL_MEMORY_OFFSET；
-- managed_end == ROUNDDOWN(MIN(mem_begin + mem_size, PHYSICAL_MEMORY_END), PGSIZE)；
-- npage == PPN(managed_end)；
-- pages 指向 end 之后按页对齐的 Page 数组，数组覆盖物理页号 [nbase, npage)，
-  共 npage - nbase 项；
-- OpenSBI、内核镜像、Page 描述符数组所在页均为 PageReserved；
-- 当前 pmm_manager 只接管描述符数组之后、按页对齐的完整空闲页；
-- 串口输出探测到的物理内存范围。
+- 若为 `CAUSE_ILLEGAL_INSTRUCTION`：
+  - 打印 `"Illegal instruction at 0x%llx\n", tf->epc`；
+  - 根据指令长度，`tf->epc` 相应增加 2 字节或 4 字节；
+- 若为 `CAUSE_BREAKPOINT`：
+  - 打印 `"Breakpoint at 0x%llx\n", tf->epc`；
+  - 根据指令长度，`tf->epc` 相应增加 2 字节或 4 字节；
+- 若为未处理异常：
+  - 调用 `print_trapframe(tf)` 打印现场，直接返回，不修改 `tf->epc`。
 
-**Case 1（正常情况）**：
-- 条件：mem_begin == DRAM_BASE、mem_size != 0、末地址未溢出，并且描述符数组之后至少有一个完整页。
-- 行为：设置 va_pa_offset；计算并校验 mem_end，裁剪并按页对齐为 managed_end；令 npage = PPN(managed_end)；在
-  ROUNDUP(end, PGSIZE) 处建立 (npage - nbase) 个 Page 描述符并全部标记为
-  PageReserved；计算
-  freemem = ROUNDUP(PADDR((uintptr_t)pages) + (npage - nbase) * sizeof(struct Page), PGSIZE)；
-  free_end = managed_end；调用
-  init_memmap(pa2page(freemem), (free_end - freemem) / PGSIZE)。
-- 结果：空闲页数量等于 (free_end - freemem) / PGSIZE，且全部位于描述符数组之后。
+**Case 1（非法指令异常 - 32 位指令）**：
+- 条件：`tf->cause == CAUSE_ILLEGAL_INSTRUCTION`，且 `(*(uint16_t *)tf->epc & 3) == 3`。
+- 行为：输出提示信息，`tf->epc += 4`。
+- 结果：异常返回后 CPU 执行该非法指令之后的下一条指令，测试用例 2 顺利通过。
 
-**Case 2（DTB 信息无效）**：
-- 条件：mem_begin != DRAM_BASE、mem_size == 0 或 mem_begin + mem_size 溢出。
-- 行为：调用 panic() 终止初始化，不设置 npage/pages，也不调用任何分配器接口。
-- 结果：系统不会带着无效的物理内存信息继续运行。
+**Case 2（断点异常 - 16 位压缩指令或标准指令）**：
+- 条件：`tf->cause == CAUSE_BREAKPOINT`。
+- 行为：输出提示信息；通过读取 `*(uint16_t *)tf->epc` 判断低两位，若为标准指令则 `+4`，若为压缩指令（例如 `c.ebreak`）则 `+2`。
+- 结果：从断点指令正常跳过，返回到断点下一条指令继续执行，测试用例 1 顺利完成。
 
-**Case 3（描述符能放下，但没有完整空闲页）**：
-- 条件：freemem >= free_end。
-- 行为：不调用 init_memmap()，page_init() 正常返回。
-- 结果：当前 pmm_manager 的空闲页数为 0，不会把不完整的尾部页面登记为空闲。
-
-**Case 4（内存末尾不对齐）**：
-- 条件：mem_end 不是 PGSIZE 的整数倍。
-- 行为：free_end = managed_end，不足一页的尾部不登记。
-- 结果：所有交给分配器的页面都是完整页，并且都位于 [mem_begin, mem_end) 内。
+**Case 3（未知异常兜底）**：
+- 条件：`tf->cause` 为其他未显式处理的异常号。
+- 行为：打印 `print_trapframe(tf)` 并保留 `tf->epc` 不变，防止因盲目跳转引发不可预知的二级内核故障。
 
 **Requirements**：
-- 必须区分虚拟地址、物理地址、物理页号和 Page 描述符地址；
-- 写入描述符前必须检查数组能完整放进 managed_end 以内，放不下则 panic；
-- 不得把 OpenSBI、内核镜像或描述符数组占用的页登记为空闲；
-- 不得修改框架头文件和已有测试函数；
-- 代码必须通过 -Wall -Werror 编译。
+- 读取 `tf->epc` 指向的内存时，应以 16 位指针 `(uint16_t *)` 进行解引用，以安全支持 2 字节对齐的压缩指令；
+- 代码必须通过 `-Wall -Werror` 编译。
 ````
 
 ---
 
-## 二、Best-Fit 连续内存分配
+## 四、工具链兼容与 CSR 映射修复（调试排错专节）
 
 ````text
 [PROMPT]
-**任务**：修改 kern/mm/best_fit_pmm.c，实现完整的 Best-Fit 连续物理内存管理器，
-包括内部状态、管理函数和 pmm_manager 注册；同时修改 kern/mm/pmm.c 的
-init_pmm_manager()，把当前管理器切换为 best_fit_pmm_manager。
+**任务**：排查并修复在 GCC 15.1 / binutils 2.40+ 现代工具链下，编译 kern/trap/trapentry.S 时出现的
+`Error: unknown CSR 'sbadaddr'` 错误。在不修改基础框架头文件的前提下，通过编号宏映射使得原有汇编
+宏能够透明兼容最新特权级架构规范。
 
 涉及文件：
-- kern/mm/best_fit_pmm.c：实现分配器，保留文件中的 basic_check() 和
-  best_fit_check()，不得修改；
-- kern/mm/pmm.c：只修改 init_pmm_manager() 中的管理器选择。
+- kern/trap/trapentry.S：汇编宏定义源文件；
+- libs/riscv.h：提供 CSR 编号定义（CSR_SBADADDR 为 0x143）。
 
-**操作要求**：你必须在项目中修改实际文件。只在
-“lab2 function2-2 <学号>”标记处补全。可以新增 static 辅助函数、内部宏和
-静态变量，但不得修改 pmm.h、memlayout.h、list.h、default_pmm.c，以及
-basic_check() 和 best_fit_check()。
+**操作要求**：查阅 RISC-V 规范与 libs/riscv.h，利用已有常数进行预处理映射，使 SAVE_ALL 中原有的
+`csrr s3, sbadaddr` 指令能够顺利汇编，不破坏后续的 RESTORE_ALL 结构。
 
-**输出要求**：直接进行文件操作。使用下面 [RELY]、[GUARANTEE]、[SPECIFICATION]
-中的信息，不要引入与本任务无关的功能。
+**输出要求**：直接修改 kern/trap/trapentry.S，提供可重现的修复方案。
 
 [RELY]
-// 空闲区与链表（kern/mm/memlayout.h、libs/list.h）
-typedef struct {
-    list_entry_t free_list;   // 空闲链表头
-    unsigned int nr_free;     // 空闲页总数
-} free_area_t;
+// libs/riscv.h 中已有的 CSR 编号常量：
+#define CSR_SBADADDR 0x143
 
-// 可用链表操作
-list_init / list_add / list_add_before / list_del /
-list_empty / list_next / list_prev / le2page
-
-// struct Page 与页状态
-struct Page {
-    int ref;
-    uint64_t flags;
-    unsigned int property;
-    list_entry_t page_link;
-};
-SetPageProperty / ClearPageProperty / PageProperty
-SetPageReserved / PageReserved
-set_page_ref / page_ref
-
-// 管理器接口（kern/mm/pmm.h）
-struct pmm_manager {
-    const char *name;
-    void (*init)(void);
-    void (*init_memmap)(struct Page *base, size_t n);
-    struct Page *(*alloc_pages)(size_t n);
-    void (*free_pages)(struct Page *base, size_t n);
-    size_t (*nr_free_pages)(void);
-    void (*check)(void);
-};
-extern const struct pmm_manager *pmm_manager;
-
-// 文件内已有、但不得修改的测试函数
-static void basic_check(void);
-static void best_fit_check(void);
+// 背景知识：
+// 在 RISC-V 特权级规范 v1.9 中，存放故障地址的 CSR 名为 sbadaddr；
+// 从 RISC-V 特权级规范 v1.10 起，该寄存器更名为 stval (Supervisor Trap Value)；
+// GCC 15.1 配套的 GNU as 移除了对旧助记符 sbadaddr 的字符串识别，但硬件编码 0x143 始终未变。
 
 [GUARANTEE]
-必须实现或修改的接口：
-```c
-static void best_fit_init(void);
-static void best_fit_init_memmap(struct Page *base, size_t n);
-static struct Page *best_fit_alloc_pages(size_t n);
-static void best_fit_free_pages(struct Page *base, size_t n);
-static size_t best_fit_nr_free_pages(void);
-
-const struct pmm_manager best_fit_pmm_manager;
-```
-
-你可以根据需要添加 static 辅助函数、内部宏和静态变量；不得改变测试函数和
-公开接口。
+必须保证：
+- 汇编器在解析 `sbadaddr` 时能直接展开为 `CSR_SBADADDR` (即立即数 `0x143`)；
+- 不修改 `libs/riscv.h` 等全局框架文件。
 
 [SPECIFICATION]
-## best_fit_init
+## sbadaddr 兼容映射
 
 **Pre-Condition**：
-- 管理器尚未使用，free_list 尚未初始化。
+- 使用新版 riscv64-unknown-elf-as 汇编 `csrr s3, sbadaddr` 会报告语法错误。
 
 **Post-Condition**：
-- free_list 是空链表；
-- nr_free == 0。
-
-**Case 1**：首次调用，初始化空闲链表并把 nr_free 置 0。
-
-## best_fit_init_memmap
-
-**Pre-Condition**：
-- base 指向一段连续 Page；
-- [base, base+n) 中每一页都是 PageReserved；
-- n > 0。
-
-**Post-Condition**：
-- 这些页不再是保留页；
-- 首地址 base 的 property = n，且 PageProperty(base) = 1；
-- 该块按物理地址递增插入 free_list；
-- nr_free 增加 n。
-
-**Case 1（空链表）**：把块直接加入链表头。
-
-**Case 2（非空链表）**：按 base 的地址找到插入位置，插在第一个地址更大的块
-之前；如果所有块地址都更小，则插到链表尾部。
-
-**Case 3（n <= 0）**：用 assert 拒绝，不修改任何状态。
-
-## best_fit_alloc_pages
-
-**Pre-Condition**：
-- n > 0；
-- free_list 中可能有若干空闲块。
-
-**Post-Condition**：
-- 成功时返回一个空闲块的首地址，该块从链表中移除，PageProperty 被清除；
-- 如果块大小大于 n，剩余部分作为新块插回链表；
-- nr_free 减少 n；
-- 失败时返回 NULL，链表和 nr_free 不变。
-
-**Case 1（n > nr_free）**：直接返回 NULL。
-
-**Case 2（找不到 property >= n 的块）**：返回 NULL，状态不变。
-
-**Case 3（找到多个候选块）**：选择 property 最小且 >= n 的块；如果多个块大小
-相同，选择链表中地址较小的那个。
-
-**Case 4（块大小等于 n）**：整块从链表移除并返回。
-
-**Case 5（块大小大于 n）**：移除首块，把 page + n 作为剩余块，property 设为
-原大小 - n，并按原位置插回链表；返回首块。
-
-## best_fit_free_pages
-
-**Pre-Condition**：
-- base 指向一段连续 Page；
-- [base, base+n) 中每一页都不是保留页，也不是空闲块头；
-- n > 0。
-
-**Post-Condition**：
-- 这些页的 flags 清零，ref 置 0；
-- base 的 property = n，且 PageProperty(base) = 1；
-- 块按物理地址递增插入 free_list；
-- 与前后相邻的空闲块合并；
-- nr_free 增加 n。
-
-**Case 1（空链表）**：直接插入。
-
-**Case 2（只与前一相邻块合并）**：前一块 p 满足
-p + p->property == base 时，把 n 加到 p->property，删除 base 的节点，
-并把 base 改为 p。
-
-**Case 3（只与后一相邻块合并）**：后一块 q 满足
-base + base->property == q 时，把 q->property 加到 base->property，
-清除 q 的 PageProperty 并删除 q 的节点。
-
-**Case 4（前后都相邻）**：先与前一合并，再与后一合并，最终得到一个更大的块。
-
-**Case 5（都不相邻）**：只插入，不合并。
-
-## best_fit_nr_free_pages
-
-**Pre-Condition**：无。
-
-**Post-Condition**：返回当前空闲页总数 nr_free。
+- 在 `kern/trap/trapentry.S` 头部包含 `#include <riscv.h>` 之后，添加：
+  ```assembly
+  #define sbadaddr CSR_SBADADDR  /* 新版汇编器按编号读取 stval */
+  ```
+- 汇编器成功将指令编码为对 CSR 0x143 的读取，保持与 ucore 现有代码的二进制兼容性。
 
 **Requirements**：
-- 空闲链表必须始终按物理地址递增；尾部插入后必须退出循环，禁止再次插入同一节点；
-- 不得修改 basic_check() / best_fit_check()；
-- 代码必须通过 -Wall -Werror 编译；
-- 最后定义 best_fit_pmm_manager，并在 init_pmm_manager() 中切换。
+- 映射必须位于使用该助记符的宏（SAVE_ALL）之前。
 ````
 
 ---
 
-## 三、Buddy System
+## 五、实验演进与分支任务的辅助提问
 
-### 3-1 分配器模块
-
-````text
-[PROMPT]
-**任务**：新建 kern/mm/buddy_system_pmm.c 和 kern/mm/buddy_system_pmm.h，实现
-Buddy System 物理内存管理器，并注册 buddy_pmm_manager；在 kern/mm/pmm.c 中
-提供可选的切换入口（例如使用 -D USE_BUDDY_PMM），默认仍使用 best_fit。
-
-涉及文件：
-- 新建 kern/mm/buddy_system_pmm.c/.h：分配器实现；
-- kern/mm/pmm.c：只在 init_pmm_manager() 中增加可选切换；
-- kern/init/init.c：后续由测试 prompt 添加自检调用。
-
-**操作要求**：你必须创建并修改实际文件。可以新增 static 辅助函数、内部宏和
-静态变量，但不得修改 pmm.h、memlayout.h、list.h、default_pmm.c、
-best_fit_pmm.c。
-
-**输出要求**：直接进行文件操作。使用下面 [RELY]、[GUARANTEE]、[SPECIFICATION]
-中的信息，不要实现与本任务无关的功能。
-
-[RELY]
-// 管理器接口
-struct pmm_manager {
-    const char *name;
-    void (*init)(void);
-    void (*init_memmap)(struct Page *base, size_t n);
-    struct Page *(*alloc_pages)(size_t n);
-    void (*free_pages)(struct Page *base, size_t n);
-    size_t (*nr_free_pages)(void);
-    void (*check)(void);
-};
-
-// struct Page 与页状态
-struct Page {
-    int ref;
-    uint64_t flags;
-    unsigned int property;
-    list_entry_t page_link;
-};
-SetPageReserved / PageReserved
-SetPageProperty / ClearPageProperty / PageProperty
-set_page_ref / page_ref
-
-// 链表
-list_init / list_add / list_add_before / list_del /
-list_empty / list_next / list_prev / le2page
-
-// 常量
-#define PGSIZE 4096
-
-[GUARANTEE]
-必须实现或修改的接口：
-```c
-static void buddy_init(void);
-static void buddy_init_memmap(struct Page *base, size_t n);
-static struct Page *buddy_alloc_pages(size_t n);
-static void buddy_free_pages(struct Page *base, size_t n);
-static size_t buddy_nr_free_pages(void);
-static void buddy_check(void);
-
-const struct pmm_manager buddy_pmm_manager;
-```
-
-你可以根据需要添加 static 辅助函数（例如 order_of、round_up_pow2、
-block_index、__buddy_make_free）、内部宏和静态变量。
-
-[SPECIFICATION]
-## 数据结构与不变量
-
-- 每个空闲块的大小是 2 的幂次页，块按自身大小对齐；
-- 块起始页号为 I、大小为 S 时，伙伴页号是 I ^ S；
-- 每个阶维护一条空闲链表，块头 page->property 保存块大小；
-- nr_free 等于所有空闲链表中块大小之和。
-
-## buddy_init
-
-**Pre-Condition**：无。
-
-**Post-Condition**：
-- 所有阶的空闲链表为空；
-- nr_free == 0；
-- 区域基址、页数、最大阶尚未设置。
-
-**Case 1**：首次初始化。
-
-## buddy_init_memmap
-
-**Pre-Condition**：
-- base 指向连续 Page；
-- [base, base+n) 全部是 PageReserved；
-- n > 0。
-
-**Post-Condition**：
-- 每页的 flags/property 清零，ref 置 0；
-- 记录 buddy_base = base、buddy_npages = n、
-  buddy_max_order = floor(log2(n))；
-- 把区域分解为尽量大且按自身大小对齐的 2 的幂次块，加入对应阶链表；
-- nr_free = n。
-
-**Case 1（n 是 2 的幂且 base 对齐）**：分解为单个块。
-
-**Case 2（n 不是 2 的幂）**：分解为最多 O(log n) 个块，大小之和为 n。
-
-**Case 3（n <= 0）**：用 assert 拒绝。
-
-## buddy_alloc_pages
-
-**Pre-Condition**：n > 0。
-
-**Post-Condition**：
-- 成功时返回大小至少为 n 的 2 的幂次块的首地址；
-- 块已从空闲链表移除；
-- nr_free 减少实际分配的块大小；
-- 失败时返回 NULL，状态不变。
-
-**Case 1（n > nr_free）**：返回 NULL。
-
-**Case 2（没有足够大的阶）**：返回 NULL。
-
-**Case 3（找到更大的块）**：反复二分，直到得到大小为 round_up_pow2(n) 的块；
-每次二分把另一半挂入低一阶链表。
-
-**Case 4（精确匹配）**：直接摘下返回。
-
-## buddy_free_pages
-
-**Pre-Condition**：
-- base 是此前从该管理器分配出去的块首地址；
-- n > 0，且 round_up_pow2(n) 与分配时的块大小一致；
-- base 按块大小对齐。
-
-**Post-Condition**：
-- 释放的块与空闲且等大的伙伴反复合并；
-- 合并后的块挂回对应阶链表；
-- nr_free 增加实际释放的块大小。
-
-**Case 1（伙伴被占用）**：不合并。
-
-**Case 2（伙伴空闲但大小不同）**：不合并。
-
-**Case 3（伙伴空闲且等大）**：合并，大小翻倍，继续检查新伙伴。
-
-**Case 4（对齐或范围非法）**：assert 失败。
-
-## buddy_nr_free_pages
-
-**Pre-Condition**：无。
-
-**Post-Condition**：返回 nr_free。
-
-## buddy_check
-
-**Pre-Condition**：管理器处于真实使用状态。
-
-**Post-Condition**：
-- 每个空闲链表中的块大小等于该阶；
-- 块按自身大小对齐；
-- 所有块大小之和等于 nr_free；
-- 完成一次 alloc/free 往返，往返后 nr_free 恢复。
-
-**Case 1（状态一致）**：正常返回。
-
-**Case 2（状态不一致）**：assert 失败。
-
-**Requirements**：
-- 分配时把 n 向上取整到 2 的幂；释放时使用与分配相同的 n，保证块大小一致；
-- 只合并空闲且等大的伙伴；
-- buddy_check() 不得重置或覆盖当前真实状态；
-- 代码必须通过 -Wall -Werror 编译；
-- 提供 #ifdef USE_BUDDY_PMM 切换入口，默认仍为 best_fit。
-````
-
-### 3-2 测试函数
+本节记录在 Lab3 开发、代码实现与原理探究过程中，团队成员与 AI 助手之间开展的深度技术研讨与辅助提问，涵盖架构规范、指令编码、调用约定及测试评测要点。
 
 ````text
-[PROMPT]
-**任务**：为 Buddy System 分配器增加自检函数 buddy_test()，在内核启动时验证
-初始化、分配、释放、合并和异常路径；测试使用私有静态 Page 数组，不得干扰
-当前已安装的 pmm_manager 和真实物理内存。
+[Q1: 关于 Trap 上下文保存顺序与栈指针恢复的底层原理]
+问题：
+在 kern/trap/trapentry.S 的 SAVE_ALL 中，我们可以看到 x2(sp) 被暂存在 sscratch，随后存入 2*REGBYTES(sp)；而在 RESTORE_ALL 时，为什么必须把 LOAD sp, 2*REGBYTES(sp) 放在所有寄存器恢复的最后一步？如果把它提前到中间（比如按 x1..x31 的自然顺序恢复），会导致什么后果？
 
-涉及文件：
-- kern/mm/buddy_system_pmm.c：添加测试函数，与实现放在同一文件，便于调用
-  static 函数；
-- kern/mm/buddy_system_pmm.h：声明 buddy_test()；
-- kern/init/init.c：在 pmm_init() 之后调用 buddy_test()。
-
-**操作要求**：你必须修改实际文件。不得修改分配器本身的行为；可以新增 static
-测试辅助函数。测试输出使用 cprintf，检查使用 assert。
-
-**输出要求**：直接进行文件操作。使用下面 [RELY]、[GUARANTEE]、
-[SPECIFICATION] 中的信息。
-
-[RELY]
-// 分配器的 static 函数（同文件可见）
-buddy_init / buddy_init_memmap / buddy_alloc_pages /
-buddy_free_pages / buddy_nr_free_pages
-
-// 私有测试区域
-static struct Page buddy_test_pages[512];
-
-// 可用宏和函数
-SetPageReserved / PageReserved
-assert / cprintf
-
-// 全局状态（同文件可见）
-buddy_free_lists / buddy_nr_free / buddy_base /
-buddy_npages / buddy_max_order
-
-[GUARANTEE]
-必须实现或修改的接口：
-```c
-void buddy_test(void);
-```
-
-你可以根据需要添加 static 辅助函数（例如 reset、largest_free_block、
-block_index）。
-
-[SPECIFICATION]
-## buddy_test
-
-**Pre-Condition**：
-- 内核已完成 pmm_init()；
-- 当前 pmm_manager 可以是 best_fit 或 buddy；
-- 私有测试数组尚未初始化。
-
-**Post-Condition**：
-- 8 组测试全部执行并通过；
-- 模块的全局状态恢复到测试前的值；
-- 真实物理内存和当前 pmm_manager 的状态未被改变；
-- 输出每组的 PASS 信息。
-
-**Case 1（初始化与分解）**：初始化 512 页区域；nr_free == 512；
-最大空闲块 == 512。
-
-**Case 2（单页分配、释放、完全合并）**：分配 1 页再释放；nr_free 恢复；
-最大空闲块恢复为 512。
-
-**Case 3（非 2 的幂）**：alloc(3) 实际占用 4 页，返回块按 4 页对齐，
-释放后完全恢复。
-
-**Case 4（耗尽与恢复）**：一次分配整个区域后 nr_free == 0，再次分配返回 NULL；
-释放后恢复。
-
-**Case 5（碎片化）**：连续分配 8 个单页，释放偶数下标；此时伙伴仍被占用，
-最大空闲块保持为 256；再释放奇数下标，最大空闲块恢复为 512。
-
-**Case 6（对齐）**：对 1、2、4、8、16、32、64 页分别分配，检查返回块下标
-按自身大小对齐；释放后 nr_free 恢复。
-
-**Case 7（超大请求）**：请求超过空闲页时返回 NULL 且 nr_free 不变；
-剩余空间不足时也返回 NULL。
-
-**Case 8（压力）**：重复 100 次分配 1 页/释放 1 页，nr_free 和最大空闲块
-保持不变。
-
-**Requirements**：
-- 测试必须在私有静态 Page 数组上运行，不能调用真实的 alloc_pages/free_pages；
-- 如果测试会改变模块的全局静态状态（空闲链表、buddy_base 等），必须在测试前
-  保存、测试后恢复，避免污染正在使用的管理器；
-- 每组测试前后要复位私有区域；
-- 不得修改 basic_check()/best_fit_check() 或框架文件。
+AI 解答要点：
+1. 寻址依赖性：在 RESTORE_ALL 执行期间，代码必须通过类似 `LOAD x10, 10*REGBYTES(sp)` 的基址加偏移寻址方式从内核栈中加载数据。此时通用寄存器 sp 扮演着“数据源指针”的关键角色。
+2. 状态破坏链：如果提前执行了 `LOAD sp, 2*REGBYTES(sp)`，sp 寄存器瞬间被改写为 Trap 发生前原执行流的栈指针（例如用户栈或外部嵌套栈）。一旦 sp 被改变，后续的所有 `LOAD xN, N*REGBYTES(sp)` 将完全基于错误的目标地址进行解引用，不仅无法恢复原寄存器数据，还可能引发非法地址访存异常（Fault Load），导致内核崩溃（Panic）。
+3. 结论：在没有额外临时基址寄存器可用的情况下，栈指针必须是离开栈帧前的最后一道恢复动作，恢复完成后紧接着就是 sret。
 ````
-
----
-
-## 四、SLUB
-
-### 4-1 分配器模块
 
 ````text
-[PROMPT]
-**任务**：新建 kern/mm/slub.c 和 kern/mm/slub.h，实现一个简化的 SLUB 对象
-分配器。第一层用页分配器获取和归还页，第二层把页切成固定大小的对象，对外提供
-任意大小的分配与释放。
+[Q2: 关于 RISC-V 变长指令长度识别与 EPC 推进机制]
+问题：
+在 exception_handler() 中，为了跳过触发断点（ebreak）或非法指令的语句，代码通过 `*(uint16_t *)tf->epc` 提取指令，并采用 `(instruction & 3) == 3 ? 4 : 2` 计算步长。请解释 RISC-V 指令集规范中如何从指令低位编码区分标准 32 位指令与 RVC（16 位压缩指令），以及为什么不能简单把指针强转为 `uint32_t *` 读取？
 
-涉及文件：
-- 新建 kern/mm/slub.c/.h；
-- kern/init/init.c：后续由测试 prompt 添加 slub_test() 调用；
-- Makefile 会自动编译 kern/mm 下的新 .c 文件，无需修改。
-
-**操作要求**：你必须创建并修改实际文件。可以新增 static 辅助函数、内部宏和
-静态变量，但不得修改 pmm.h、memlayout.h、list.h 等框架文件，也不得与
-default_pmm、best_fit_pmm、buddy_system_pmm 的实现冲突。
-
-**输出要求**：直接进行文件操作。使用下面 [RELY]、[GUARANTEE]、
-[SPECIFICATION] 中的信息；不要使用 C 标准库，字符串操作使用 libs/string.h。
-
-[RELY]
-// 页级分配
-struct Page *alloc_pages(size_t n);
-void free_pages(struct Page *base, size_t n);
-size_t nr_free_pages(void);
-
-// 地址转换与常量
-static inline uintptr_t page2pa(struct Page *page);
-extern uint64_t va_pa_offset;
-#define PGSIZE 4096
-// 直接映射：物理地址 PA 对应的内核虚拟地址为 PA + va_pa_offset
-
-// 链表与内存操作
-list_init / list_add / list_del / list_empty / list_next / le2page
-memset / memcpy（libs/string.h）
-
-// struct Page
-struct Page {
-    int ref;
-    uint64_t flags;
-    unsigned int property;
-    list_entry_t page_link;
-};
-
-// bool 在 libs/defs.h 中定义为 int，没有 true/false 宏，使用 1/0
-
-[GUARANTEE]
-必须实现或修改的接口：
-```c
-void slub_init(void);
-void *slub_alloc(size_t size);
-void slub_free(void *ptr);
-```
-
-你可以根据需要添加 static 辅助函数（例如 slab_class_index、
-slab_descriptor_get、slab_create、slab_destroy、slab_lookup）、内部宏和
-静态变量。
-
-[SPECIFICATION]
-## 数据结构
-
-- size class：16、32、64、128、256、512、1024、2048 字节；
-- 每个 class 维护一个 cache，cache 中挂一条 slab 链表；
-- slab 以页为单位，一个 slab 对应一个物理页；
-- slab 描述符字段：所属链表节点、struct Page、页的内核虚拟地址、objsize、
-  total、inuse、freelist、used；
-- 空闲对象用对象自身的内存保存 next 指针（要求对象大小至少 8 字节）。
-
-## slub_init
-
-**Pre-Condition**：无。
-
-**Post-Condition**：
-- 所有 cache 的 slab 链表为空；
-- 描述符池全部标记为未使用。
-
-**Case 1**：首次初始化；重复调用应保持空状态（或由调用方保证只调用一次）。
-
-## slub_alloc
-
-**Pre-Condition**：size 可以是任意值。
-
-**Post-Condition**：
-- 成功时返回一个对象指针，该对象已从所属 slab 的 freelist 摘下，inuse 加 1；
-- 失败时返回 NULL，状态不变。
-
-**Case 1（size == 0）**：返回 NULL。
-
-**Case 2（size > 2048）**：返回 NULL。
-
-**Case 3（有空闲对象的 slab）**：从该 slab 的 freelist 摘下对象返回。
-
-**Case 4（没有可用 slab）**：用 alloc_pages(1) 申请一页，按 objsize 切成
-total 个对象，建立 freelist，再返回一个对象。
-
-**Case 5（页分配失败）**：返回 NULL，不留下半初始化的 slab。
-
-## slub_free
-
-**Pre-Condition**：ptr 可能是 NULL、非法指针，或 slub_alloc 返回的对象。
-
-**Post-Condition**：
-- 合法对象被头插回所属 slab 的 freelist，inuse 减 1；
-- inuse 为 0 时，该 slab 被摘链并把页归还给第一层；
-- 非法输入不改变状态。
-
-**Case 1（ptr == NULL）**：直接返回。
-
-**Case 2（找不到所属 slab）**：安全返回，不崩溃。
-
-**Case 3（指针未按 objsize 对齐）**：安全返回。
-
-**Case 4（slab 仍有其他对象）**：只归还对象，不释放页。
-
-**Case 5（slab 变为空）**：从 cache 链表摘下，调用 free_pages(page, 1)，
-描述符标记为未使用。
-
-**Requirements**：
-- 对象按自身大小对齐（页对齐 + 大小整除 PGSIZE）；
-- 不得修改框架文件；
-- 代码必须通过 -Wall -Werror 编译；
-- slub_free() 必须对非法指针安全。
+AI 解答要点：
+1. RISC-V 编码规范（Base Instruction Length Encoding）：
+   - RISC-V 支持扩展至任意变长指令，其长度信息严格编码在指令的首个 16 位字的低有效位中；
+   - 若最低两位 [1:0] 为 `11`（即 `& 3 == 3`），则该指令长度至少为 32 位（本实验所涉及的标准整数指令均为 32 位）；
+   - 若最低两位 [1:0] 为 `00`、`01` 或 `10`，则该指令为 16 位的 RVC（Compressed）压缩指令（如 `c.ebreak`、`c.add` 等）。
+2. 指针强转为 uint16_t* 的安全考量：
+   - 如果发生异常的指令本身是一条位于页末边界或跨对齐边界的 16 位指令，强制以 32 位（`uint32_t *`）解引用可能触发对未映射内存的非法访存；
+   - 此外，在 RV64C 开启时，指令仅要求 2 字节（16 位）对齐，以 16 位读取可完全规避对齐惩罚。
 ````
-
-### 4-2 测试函数
 
 ````text
-[PROMPT]
-**任务**：为 SLUB 分配器增加自检函数 slub_test()，在内核启动时验证不同大小
-对象的分配和释放；测试使用真实页分配器，但必须在结束后归还全部页面。
+[Q3: 关于 RISC-V 特权级切换与 sret 硬件自动化动作]
+问题：
+从中断处理返回时，操作系统只执行了一条 `sret` 汇编指令。请说明 RISC-V CPU 在执行 sret 时，硬件内部在无需软件干预的情况下自动执行了哪些原子操作？这些操作是如何保证中断使能状态恢复和特权级切换的？
 
-涉及文件：
-- kern/mm/slub.c：添加测试函数；
-- kern/mm/slub.h：声明 slub_test()；
-- kern/init/init.c：在 pmm_init() 之后调用 slub_test()。
-
-**操作要求**：你必须修改实际文件。不得改变分配器行为；测试对象指针放在静态
-数组中，避免占用内核栈；每项测试结束必须释放全部对象。
-
-**输出要求**：直接进行文件操作。使用 assert 和 cprintf，并在每项测试后检查
-nr_free_pages()。
-
-[RELY]
-slub_alloc / slub_free / slub_init；
-nr_free_pages()；
-assert / cprintf / memset；
-static void *slub_test_ptrs[512]；
-
-[GUARANTEE]
-必须实现或修改的接口：
-```c
-void slub_test(void);
-```
-
-你可以根据需要添加 static 辅助函数（例如 slub_test_reset、slab_lookup）。
-
-[SPECIFICATION]
-## slub_test
-
-**Pre-Condition**：
-- pmm_init() 已执行；
-- 当前 pmm_manager 可用。
-
-**Post-Condition**：
-- 8 组测试全部执行并通过；
-- 所有对象已释放；
-- 每项测试结束后 nr_free_pages() 回到测试前的值；
-- 输出每组的 PASS 信息。
-
-**Case 1（单对象）**：alloc(1) 返回按 16 字节对齐的指针；页数减 1；
-释放后页数恢复。
-
-**Case 2（满 slab）**：分配 256 个 16 字节对象；全部非空且互不相同；
-写入特征值后能正确读回；页数只减 1；再分配一个对象触发第二个 slab，
-页数再减 1；释放后恢复。
-
-**Case 3（对象复用）**：同一 class 分配 3 个对象（共用一页）；释放中间一个
-再分配，必须复用同一地址且不新增页；全部释放后页数恢复。
-
-**Case 4（所有 class）**：对 8 个 size class 分别分配，检查地址按自身大小
-对齐，释放后页数恢复。
-
-**Case 5（类间独立性）**：每个 class 分配 4 个对象并写入不同填充值；
-最后逐字节校验所有对象，确认不同 class 的对象不重叠。
-
-**Case 6（非法请求）**：alloc(0)、alloc(2049)、alloc(4096) 返回 NULL；
-free(NULL) 安全；初始化前及初始化后的未知指针安全；对象内未对齐指针不会被释放；页数和合法对象内容不变。
-
-**Case 7（释放顺序）**：同一 class 分配 8 个对象，分别按 FIFO 和 LIFO 释放；
-页数都能恢复。
-
-**Case 8（混合压力）**：100 轮不同 class 的分配、写入、读回、释放；
-最终页数恢复。
-
-**Requirements**：
-- 测试必须释放所有对象；正常路径不得泄漏页；
-- 每组测试开始前复位分配器元数据；
-- 不得修改框架文件或其他分配器。
+AI 解答要点：
+1. 程序计数器 PC 切换：CPU 自动把当前 PC 设置为 `sepc` 寄存器中的值，从而返回到发生中断的下一条指令或异常处理推进后的新指令处。
+2. 特权级还原：CPU 将当前处理器的特权级恢复为 `sstatus.SPP`（Supervisor Previous Privilege）中所记录的特权级（0 代表 U 态，1 代表 S 态）。同时硬件将 `sstatus.SPP` 清零。
+3. 中断开关状态（Interrupt Enable）恢复：CPU 将 `sstatus.SIE`（Supervisor Interrupt Enable）设置为当前 `sstatus.SPIE`（Supervisor Previous Interrupt Enable）的值，从而还原 Trap 进入前的开中断/关中断状态。随后硬件将 `sstatus.SPIE` 强制置为 1。
+4. 这种硬件协同设计保证了“返回执行流”、“恢复中断使能”与“降回目标特权级”以原子方式瞬间生效，消除了特权级与状态不匹配的脆弱时间窗口。
 ````
-
----
-
-## 五、分支任务的辅助提问
-
 
 ````text
-我在用双 GDB 调试 RISC-V ucore 内核在 QEMU 中的地址翻译过程：
-- 主机 gdb 调试 QEMU 源码（target/riscv/cpu_helper.c、accel/tcg/cputlb.c）；
-- riscv64-unknown-elf-gdb 通过 gdbstub 调试 guest；
-- 想观察一条取指/访存指令的虚拟地址如何经过 TLB 查找和页表遍历变成物理地址。
+[Q4: 关于 CSR 规范演进与 sbadaddr 兼容性排错]
+问题：
+为什么在低版本指导书或旧教材中，CSR 寄存器通常被称为 `sbadaddr`，而在现代 GCC 工具链下却报语法错误？libs/riscv.h 中是如何定义这些宏的？
 
-请帮我：
-1. 在 QEMU 源码中找出 TLB 命中检查、TLB 未命中后的 tlb_fill、以及
-   get_physical_address 的页表遍历循环，给出函数名和关键行号；
-2. 说明 Sv39 下 levels/ptidxbits/ptesize 的含义，以及叶子 PTE、1GiB/2MiB/4KiB
-   大页是如何提前终止循环的；
-3. 给出用条件断点只观察某个虚拟地址的 gdb 命令；
-4. 解释 QEMU 模拟的 TLB 与真实 CPU TLB 在表项内容、替换策略、未命中处理上的区别；
-5. 如果我看到页表遍历只执行了一次（levels=3），可能是什么原因？
+AI 解答要点：
+1. 规范历史沿革：在早期的 RISC-V Privileged Architecture v1.9 中，用于记录触发异常的地址的 CSR 命名为 `sbadaddr`（Supervisor Bad Address）。但在 v1.10 及之后的正式规范中，RISC-V 委员会认为该寄存器不仅用于记录地址（如访存异常），在遇到非法指令异常时还会存放指令的原始编码值，因此更名为语义更为宽泛的 `stval`（Supervisor Trap Value）。
+2. 工具链行为：GCC 15.1 默认启用最新 Privileged Spec（通常为 v1.12 或更高），其内置汇编助记符表中已废弃并移除了 `sbadaddr` 字符串。
+3. 兼容方案：无论是 `sbadaddr` 还是 `stval`，其底层的 12 位 CSR 地址始终固定为 `0x143`。在 `libs/riscv.h` 中已经包含 `#define CSR_SBADADDR 0x143`，通过预处理宏 `#define sbadaddr CSR_SBADADDR`，汇编器即可将助记符替换为 CSR 编号常量，从而完美规避名称废弃问题。
 ````
 
----
+````text
+[Q5: 关于 OpenSBI 时钟中断的重填机制与评测流程]
+问题：
+为什么时钟中断在每次进入 interrupt_handler 时，都必须显式调用 `clock_set_next_event()`？它与经典 x86 架构上的 8253/APIC 定时器有何机制上的不同？
+
+AI 解答要点：
+1. 硬件定时器机制差异：
+   - 经典 x86 的 8253 计数器具有周期性自动重装载（Auto-reload）模式，一旦设定计数值，硬件内部会自动循环倒计时并触发中断；
+   - RISC-V 采用了更为精简的比较器机制（`mtime` 与 `mtimecmp`）。硬件维护一个单调递增的 64 位全局计时器 `mtime`，当且仅当 `mtime >= mtimecmp` 时拉高时钟中断信号。硬件自身**不会**自动递增 `mtimecmp`。
+2. 软件重填职责：S 态操作系统必须通过 SBI 接口（`sbi_set_timer`）显式请求固件将 `mtimecmp` 设置为未来的某个计数值（`get_cycles() + timebase`），这相当于清除当前中断挂起并预约下一次事件。若未调用，`mtime` 将始终大于旧的比较值，导致中断无法再次产生有效沿触发，或者产生持续的假中断风暴。
+3. 测试用例 3（GRADE_LAB3_TIMER）正是通过要求持续达到 200 ticks，全面检验了内核是否正确维护了这条时钟重填闭环。
+````
