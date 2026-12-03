@@ -31,11 +31,11 @@ DTB init completed
 
 Special kernel symbols:
   entry  0xc020004a (virtual)
-  etext  0xc0203d44 (virtual)
-  edata  0xc0209030 (virtual)
-  end    0xc020d4e8 (virtual)
-Kernel executable memory footprint: 54KB
-memory management: best_fit_pmm_manager
+  etext  0xc02056c6 (virtual)
+  edata  0xc02ad528 (virtual)
+  end    0xc02b19d0 (virtual)
+Kernel executable memory footprint: 711KB
+memory management: default_pmm_manager (best fit)
 check_alloc_page() succeeded!
 check_pgdir() succeeded!
 check_boot_pgdir() succeeded!
@@ -44,11 +44,16 @@ kmalloc_init() succeeded!
 check_vma_struct() succeeded!
 check_vmm() succeeded.
 ++ setup timer interrupts
-this initproc, pid = 1, name = "init"
-To U: "Hello world!!".
-To U: "en.., Bye, Bye. :)"
-kernel panic at kern/process/proc.c:208:
-    process exit!!.
-
+kernel_execve: pid = 2, name = "exit".
+I am the parent. Forking the child...
+I am parent, fork a child pid 3
+I am the parent, waiting now..
+I am the child.
+waitpid 3 ok.
+exit pass.
+all user-mode processes have quit.
+init check memory pass.
 Welcome to the kernel debug monitor!!
 Type 'help' for a list of commands.
+K> QEMU: Terminated
+

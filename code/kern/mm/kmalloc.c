@@ -220,7 +220,7 @@ kallocated(void)
 static int find_order(int size)
 {
 	int order = 0;
-	for (; size > 4096; size >>= 1)
+	for (; size > 4096; size = (size + 1) / 2)
 		order++;
 	return order;
 }
@@ -314,4 +314,19 @@ unsigned int ksize(const void *block)
 	}
 
 	return ((slob_t *)block - 1)->units * SLOB_UNIT;
+}
+
+// Free bytes retained by the SLOB arena are available for subsequent kmallocs.
+size_t slob_free_bytes(void)
+{
+    size_t bytes = 0;
+    bool flag;
+    local_intr_save(flag);
+    slob_t *p = slobfree;
+    do {
+        if (p != &arena) bytes += p->units * SLOB_UNIT;
+        p = p->next;
+    } while (p != slobfree);
+    local_intr_restore(flag);
+    return bytes;
 }

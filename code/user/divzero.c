@@ -1,0 +1,14 @@
+#include <stdio.h>
+#include <ulib.h>
+
+int zero;
+
+int
+main(void) {
+    // Test RV64 division itself. C division by zero has undefined behavior.
+    int quotient;
+    asm volatile("divw %0, %1, %2" : "=r"(quotient) : "r"(1), "r"(zero));
+    cprintf("value is %d.\n", quotient);
+    panic("FAIL: T.T\n");
+}
+
