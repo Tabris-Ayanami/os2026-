@@ -4,7 +4,7 @@
 #include <best_fit_pmm.h>
 #include <stdio.h>
 
-//lab2 function2-2 2412953
+//lab2 function2-2 2414006
 
 static free_area_t free_area;
 

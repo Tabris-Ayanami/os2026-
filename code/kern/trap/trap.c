@@ -82,7 +82,7 @@ void print_regs(struct pushregs *gpr) {
     cprintf("  t6       0x%08x\n", gpr->t6);
 }
 
-//lab3 function2 2412953
+//lab3 function2 2414006
 void interrupt_handler(struct trapframe *tf) {
     uintptr_t cause = tf->cause & ~(1UL << 63);  // 去掉 scause 的中断标志
     switch (cause) {
