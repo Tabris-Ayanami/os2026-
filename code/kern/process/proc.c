@@ -218,7 +218,7 @@ init_main(void *arg)
     return 0;
 }
 
-//LAB4 function2 2412953
+//LAB4 function2 2414107
 static struct proc_struct *
 alloc_proc(void)
 {

@@ -84,7 +84,7 @@ void print_regs(struct pushregs *gpr)
 extern struct mm_struct *check_mm_struct;
 
 //lab3 请补充你在lab3中的代码
-//lab3 function2 2412953
+//lab3 function2 2414006
 void interrupt_handler(struct trapframe *tf) {
     uintptr_t cause = tf->cause & ~(1UL << 63);  // 去掉 scause 的中断标志
     switch (cause) {

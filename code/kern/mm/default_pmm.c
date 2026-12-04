@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 //lab2 请补充你在lab2中的代码
-//lab2 function2-2 2412953
+//lab2 function2-2 2414006
 
 static free_area_t free_area;
 

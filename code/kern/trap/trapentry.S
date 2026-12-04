@@ -54,7 +54,7 @@
 
     .macro RESTORE_ALL
     #lab3:填写你在lab3中实现的代码
-    #lab3 function1 2412953
+    #lab3 function1 2414107
     LOAD t0, 32*REGBYTES(sp)
     csrw sstatus, t0
     LOAD t0, 33*REGBYTES(sp)
@@ -73,6 +73,7 @@ __alltraps:
     SAVE_ALL
 
     #lab3:填写你在lab3中实现的代码
+    #lab3 function1 2414107
     mv a0, sp
     call trap
 
