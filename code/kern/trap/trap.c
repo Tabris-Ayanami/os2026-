@@ -95,7 +95,7 @@ void print_regs(struct pushregs *gpr)
 
 extern struct mm_struct *check_mm_struct;
 
-//lab3 2412953
+//lab3 function2 2414006
 void interrupt_handler(struct trapframe *tf)
 {
     if ((tf->cause & ~(1UL << 63)) == IRQ_S_TIMER) {
@@ -107,7 +107,7 @@ void interrupt_handler(struct trapframe *tf)
     panic("unexpected interrupt");
 }
 
-//lab5 function1 2412953 update exception_handler
+//lab5 function1 2414006 update exception_handler
 void exception_handler(struct trapframe *tf)
 {
     if (tf->cause == CAUSE_USER_ECALL) {

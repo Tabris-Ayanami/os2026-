@@ -4,7 +4,8 @@
 
 | 项目 | 记录 |
 | --- | --- |
-| 小组成员 | 沿用 Lab4 名单，2412953 裴家昌、2414006 王璞、2414107 李易洲。本次个人分工待成员确认。 |
+| 小组成员 | 2412953 裴家昌、2414006 王璞、2414107 李易洲（分工见下表，与代码注释学号一一对应） |
+| 小组分工 | **2414006 王璞**：模块一（系统调用 `syscall.c` / `trap.c` / `trapentry.S`）、模块四（进程控制 `do_exit` / `do_yield` / `do_kill`）及双 GDB 调试分支任务；**2412953 裴家昌**：模块二（首个用户进程创建加载 `alloc_proc` / `kernel_thread` / `load_icode` / `do_execve` / `do_wait` / `user_main` / `init_main`）、GCC 15 `divzero` 排查、`make grade` 集成与报告统稿；**2414107 李易洲**：模块三（用户进程复制 `copy_mm` / `dup_mmap` / `copy_range` / `copy_thread` / `do_fork`）、扩展练习写时复制（COW）与 `cowtest` 测试验证 |
 | 实验环境 | WSL Ubuntu 22.04，riscv64-unknown-elf-gcc 15.1.0，QEMU 4.1.1，OpenSBI v0.4，单 hart、128 MiB 内存 |
 | 调试与辅助工具 | 客户机 RISC-V GDB 16.3.90，宿主 GNU GDB 12.1，Codex（GPT-6） |
 | 实验材料 | [课程练习](http://oslab.mobisys.top/lab2026/_book/lab5/lab5_2_1_exercises.html) · [GDB 分支任务](http://oslab.mobisys.top/lab2026/_book/lab5/lab5_4_gdb_ecall.html) · [各模块规格与提示词](prompt.md) |

@@ -10,7 +10,7 @@
 #include <error.h>
 #include <vmm.h>
 
-//lab5 function1 2412953
+//lab5 function1 2414006
 static int sys_exit(uint64_t arg[]) { return do_exit(arg[0]); }
 static int sys_fork(uint64_t arg[]) { return do_fork(0, current->tf->gpr.sp, current->tf); }
 static int sys_wait(uint64_t arg[]) { return do_wait(arg[0], (int *)arg[1]); }

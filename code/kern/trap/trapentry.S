@@ -67,7 +67,7 @@ _save_context:
 
     .macro RESTORE_ALL
 
-    #lab3 2412953
+    #lab3 function1 2414107 / lab5 function1 2414006
     LOAD t0, 32*REGBYTES(sp)
     andi t1, t0, SSTATUS_SPP
     bnez t1, 1f
@@ -89,6 +89,7 @@ __alltraps:
     SAVE_ALL
 
     #lab3:填写你在lab3中实现的代码
+    #lab3 function1 2414107
     mv a0, sp
     call trap
     # sp should be the same as before "jal trap"

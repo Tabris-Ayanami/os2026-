@@ -305,7 +305,7 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
-//lab5 function3 2412953 update copy_mm
+//lab5 function3 2414107 update copy_mm
 static void destroy_space(struct mm_struct *mm)
 {
     exit_mmap(mm);
@@ -492,7 +492,7 @@ int do_wait(int pid, int *code_store)
 
 
 
-//lab5 function3 2412953
+//lab5 function3 2414107
 static void
 copy_thread(struct proc_struct *proc, uintptr_t stack, struct trapframe *tf)
 {
@@ -548,7 +548,7 @@ free_proc:
 
 
 
-//lab5 function4 2412953
+//lab5 function4 2414006
 int do_exit(int error_code)
 {
     assert(current != idleproc && current != initproc);

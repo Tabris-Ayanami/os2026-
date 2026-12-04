@@ -356,7 +356,7 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 2412953
+//lab5 function3 2414107
 int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
 {
     for (uintptr_t va = start; va < end; va += PGSIZE) {
@@ -377,7 +377,7 @@ int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool shar
  
 
 
-//LAB4 function1 2412953
+//LAB4 function1 2414006
 int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
 {
     pte_t *ptep = get_pte(pgdir, la, 1);
